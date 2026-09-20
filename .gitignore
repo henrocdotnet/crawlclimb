@@ -1,0 +1,22 @@
+# Binaries
+/crawlclimb
+/dist/
+*.exe
+*.test
+*.out
+
+# Build / tooling artifacts
+coverage.txt
+*.log
+
+# Local temp and secrets
+.temp/
+.env
+.env.*
+
+# Screenshot output
+screenshot-*.jpg
+screenshot-*.png
+
+# OS / editor
+.DS_Store
