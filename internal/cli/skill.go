@@ -115,11 +115,7 @@ func skillInstalled(dir string) bool {
 	if dir == "" {
 		return false
 	}
-	path, err := skillTargetPath(dir)
-	if err != nil {
-		return false
-	}
-	_, err = os.Stat(path)
+	_, err := os.Stat(skillTargetPath(dir))
 	return err == nil
 }
 
@@ -204,10 +200,7 @@ Examples:
 			}
 			seen := map[string]bool{}
 			for _, t := range targets {
-				path, err := skillTargetPath(t.SkillsDir)
-				if err != nil {
-					return err
-				}
+				path := skillTargetPath(t.SkillsDir)
 				if seen[path] {
 					continue
 				}

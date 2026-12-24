@@ -237,11 +237,8 @@ Examples:
   crawlclimb storage list --limit 50 --json | jq -r '.rids[]'`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			if limit != 0 && (limit < 1 || limit > maxStorageListLimit) {
-				return usageErrorf("--limit must be between 1 and %d", maxStorageListLimit)
-			}
-			if order != "" && order != "asc" && order != "desc" {
-				return usageErrorf("--order must be asc or desc")
+			if err := validateListFlags(limit, order); err != nil {
+				return err
 			}
 			client, err := app.Client()
 			if err != nil {
@@ -253,22 +250,7 @@ Examples:
 			if err != nil {
 				return app.storageFail("storage_list", "", "", err)
 			}
-			rids := res.RIDs
-			if rids == nil {
-				rids = []string{}
-			}
-			if app.JSON {
-				return app.WriteJSON(storageListJSON{OK: true, Count: len(rids), RIDs: rids, ScrollID: res.ScrollID})
-			}
-			if res.ScrollID != "" {
-				fmt.Fprintf(app.Stdout, "Returned %d RID(s). More available: pass --scroll --scroll-id %s to continue (session expires after 15s of inactivity).\n", len(rids), res.ScrollID)
-			} else {
-				fmt.Fprintf(app.Stdout, "Returned %d RID(s). No more pages.\n", len(rids))
-			}
-			for _, r := range rids {
-				fmt.Fprintln(app.Stdout, r)
-			}
-			return nil
+			return app.writeStorageList(res)
 		},
 	}
 	f := cmd.Flags()
@@ -278,6 +260,40 @@ Examples:
 	f.StringVar(&order, "order", "", "scroll order: asc|desc")
 	f.BoolVar(&useJS, "js", false, "list the JavaScript token's storage bucket")
 	return cmd
+}
+
+// validateListFlags checks --limit and --order before any request.
+func validateListFlags(limit int, order string) error {
+	if limit != 0 && (limit < 1 || limit > maxStorageListLimit) {
+		return usageErrorf("--limit must be between 1 and %d", maxStorageListLimit)
+	}
+	if order != "" && order != "asc" && order != "desc" {
+		return usageErrorf("--order must be asc or desc")
+	}
+	return nil
+}
+
+// writeStorageList prints one page of RIDs: a header line then one RID
+// per line, or a single NDJSON object with --json.
+func (app *App) writeStorageList(res *crawlbase.StorageListResult) error {
+	rids := res.RIDs
+	if rids == nil {
+		rids = []string{}
+	}
+	if app.JSON {
+		return app.WriteJSON(storageListJSON{OK: true, Count: len(rids), RIDs: rids, ScrollID: res.ScrollID})
+	}
+	var b strings.Builder
+	if res.ScrollID != "" {
+		fmt.Fprintf(&b, "Returned %d RID(s). More available: pass --scroll --scroll-id %s to continue (session expires after 15s of inactivity).\n", len(rids), res.ScrollID)
+	} else {
+		fmt.Fprintf(&b, "Returned %d RID(s). No more pages.\n", len(rids))
+	}
+	for _, r := range rids {
+		b.WriteString(r + "\n")
+	}
+	_, err := io.WriteString(app.Stdout, b.String())
+	return err
 }
 
 // ---- count ----

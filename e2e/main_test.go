@@ -65,6 +65,17 @@ func run(t *testing.T, env map[string]string, stdin string, args ...string) (str
 }
 
 // runIn is run with an explicit working directory ("" = the test's).
+// mustRun runs the binary and fails the test unless it exits 0, naming
+// step in the failure. It returns stdout.
+func mustRun(t *testing.T, env map[string]string, stdin, step string, args ...string) string {
+	t.Helper()
+	stdout, stderr, code := run(t, env, stdin, args...)
+	if code != 0 {
+		t.Fatalf("%s: exit = %d, stderr = %q", step, code, stderr)
+	}
+	return stdout
+}
+
 func runIn(t *testing.T, dir string, env map[string]string, stdin string, args ...string) (string, string, int) {
 	t.Helper()
 	requireBinary(t)

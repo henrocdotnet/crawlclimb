@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -121,4 +123,22 @@ func (h *harness) run(args ...string) int {
 // apiErr builds a terminal crawl failure.
 func apiErr(msg string, cb, orig int) error {
 	return &crawlbase.APIError{Op: "crawl", Message: msg, Status: 200, CBStatus: cb, OriginalStatus: orig}
+}
+
+// errWriter fails every write, standing in for a closed stdout pipe.
+type errWriter struct{}
+
+var errBrokenPipe = errors.New("broken pipe")
+
+func (errWriter) Write([]byte) (int, error) { return 0, errBrokenPipe }
+
+// blockedPath returns a path whose parent is a regular file, so any write
+// to it fails on every OS.
+func blockedPath(t *testing.T, name string) string {
+	t.Helper()
+	parent := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(parent, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(parent, name)
 }

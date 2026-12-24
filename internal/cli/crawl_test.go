@@ -402,3 +402,16 @@ func TestCrawlHelpHasExamples(t *testing.T) {
 		}
 	}
 }
+
+func TestCrawlOutputWriteError(t *testing.T) {
+	h := newHarness(t)
+	if code := h.run("crawl", "-o", blockedPath(t, "page.html"), "https://example.com"); code != ExitRequest {
+		t.Fatalf("exit %d, want %d", code, ExitRequest)
+	}
+	if h.stdout.Len() != 0 {
+		t.Errorf("stdout = %q", h.stdout.String())
+	}
+	if !strings.Contains(h.stderr.String(), "write output:") {
+		t.Errorf("stderr = %q", h.stderr.String())
+	}
+}

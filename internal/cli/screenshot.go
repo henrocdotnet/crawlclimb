@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -167,53 +168,62 @@ func (app *App) screenshotResult(ctx context.Context, res *crawlbase.CrawlResult
 		StoredAt:       res.StoredAt,
 		StorageURL:     res.StorageURL,
 	}
-
 	if !o.urlOnly {
-		data, _, err := imageutil.Download(ctx, o.httpClient, res.ScreenshotURL)
-		if err != nil {
-			return BatchResult{Err: requestErrorf("screenshot was generated for %s, but failed to download from URL: %s. Error: %v", res.URL, res.ScreenshotURL, err)}
+		if err := app.saveScreenshot(ctx, res, o, &out); err != nil {
+			return BatchResult{Err: err}
 		}
-		data, w, h, ext, err := imageutil.FitWithin(data, o.maxDimension)
-		if err != nil {
-			return BatchResult{Err: requestErrorf("screenshot was generated for %s, but the image could not be decoded: %v", res.URL, err)}
-		}
-		target, name := screenshotTarget(o.output, res.URL, ext, now())
-		var path string
-		if o.output != "" && !isDir(o.output) {
-			path, err = app.WriteOutput(target, name, "."+ext, data)
-		} else {
-			// Generated names carry only host and second, so concurrent
-			// workers on the same host collide; claim the file exclusively
-			// and suffix "-N" instead of silently overwriting a sibling.
-			path, err = writeUnique(o.output, name, "."+ext, data)
-		}
-		if err != nil {
-			return BatchResult{Err: requestErrorf("write screenshot: %v", err)}
-		}
-		out.Path, out.Width, out.Height, out.Bytes = path, w, h, len(data)
 	}
+	return BatchResult{Emit: func() error { return app.emitScreenshot(res, out, o.store) }}
+}
 
-	emit := func() error {
-		app.Summaryf("crawled %s original_status=%d cb_status=%d token=%s bytes=%d screenshot_url=%s%s",
-			res.URL, res.OriginalStatus, res.CBStatus, res.TokenType, out.Bytes, res.ScreenshotURL, summaryTail(out.Path))
-		if app.JSON {
-			return app.WriteJSON(out)
-		}
-		var b strings.Builder
-		if o.store {
-			b.WriteString(StoredMetadata(res))
-		}
-		if out.Path != "" {
-			fmt.Fprintf(&b, "Screenshot saved: %s (%dx%d, %d bytes)\n", out.Path, out.Width, out.Height, out.Bytes)
-		}
-		fmt.Fprintf(&b, "Screenshot URL: %s (expires in ~1h)\n", res.ScreenshotURL)
-		if res.ScreenshotRID != "" {
-			fmt.Fprintf(&b, "Screenshot RID: %s (kept in the JS token's storage; remove with: crawlclimb storage delete --js %s)\n", res.ScreenshotRID, res.ScreenshotRID)
-		}
-		_, err := app.Stdout.Write([]byte(b.String()))
-		return err
+// saveScreenshot downloads, resizes and writes the image, recording its
+// path, size and dimensions in out.
+func (app *App) saveScreenshot(ctx context.Context, res *crawlbase.CrawlResult, o screenshotOpts, out *screenshotJSON) error {
+	data, _, err := imageutil.Download(ctx, o.httpClient, res.ScreenshotURL)
+	if err != nil {
+		return requestErrorf("screenshot was generated for %s, but failed to download from URL: %s. Error: %v", res.URL, res.ScreenshotURL, err)
 	}
-	return BatchResult{Emit: emit}
+	data, w, h, ext, err := imageutil.FitWithin(data, o.maxDimension)
+	if err != nil {
+		return requestErrorf("screenshot was generated for %s, but the image could not be decoded: %v", res.URL, err)
+	}
+	target, name := screenshotTarget(o.output, res.URL, ext, now())
+	var path string
+	if o.output != "" && !isDir(o.output) {
+		path, err = app.WriteOutput(target, name, "."+ext, data)
+	} else {
+		// Generated names carry only host and second, so concurrent
+		// workers on the same host collide; claim the file exclusively
+		// and suffix "-N" instead of silently overwriting a sibling.
+		path, err = writeUnique(o.output, name, "."+ext, data)
+	}
+	if err != nil {
+		return requestErrorf("write screenshot: %v", err)
+	}
+	out.Path, out.Width, out.Height, out.Bytes = path, w, h, len(data)
+	return nil
+}
+
+// emitScreenshot prints the summary line and the payload for one shot.
+func (app *App) emitScreenshot(res *crawlbase.CrawlResult, out screenshotJSON, store bool) error {
+	app.Summaryf("crawled %s original_status=%d cb_status=%d token=%s bytes=%d screenshot_url=%s%s",
+		res.URL, res.OriginalStatus, res.CBStatus, res.TokenType, out.Bytes, res.ScreenshotURL, summaryTail(out.Path))
+	if app.JSON {
+		return app.WriteJSON(out)
+	}
+	var b strings.Builder
+	if store {
+		b.WriteString(StoredMetadata(res))
+	}
+	if out.Path != "" {
+		fmt.Fprintf(&b, "Screenshot saved: %s (%dx%d, %d bytes)\n", out.Path, out.Width, out.Height, out.Bytes)
+	}
+	fmt.Fprintf(&b, "Screenshot URL: %s (expires in ~1h)\n", res.ScreenshotURL)
+	if res.ScreenshotRID != "" {
+		fmt.Fprintf(&b, "Screenshot RID: %s (kept in the JS token's storage; remove with: crawlclimb storage delete --js %s)\n", res.ScreenshotRID, res.ScreenshotRID)
+	}
+	_, err := io.WriteString(app.Stdout, b.String())
+	return err
 }
 
 // screenshotTarget decides where a screenshot lands: an explicit file

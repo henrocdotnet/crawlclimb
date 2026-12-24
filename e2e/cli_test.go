@@ -252,50 +252,32 @@ func TestStorageRoundTrip(t *testing.T) {
 	s := newStub(t)
 	env := s.env()
 
-	stdout, stderr, code := run(t, env, "", "--json", "crawl", "--store", stubURL)
-	if code != 0 {
-		t.Fatalf("store: exit = %d, stderr = %q", code, stderr)
-	}
+	stdout := mustRun(t, env, "", "store", "--json", "crawl", "--store", stubURL)
 	rid, _ := jsonLine(t, stdout)["rid"].(string)
 	if rid == "" {
 		t.Fatalf("no rid in %q", stdout)
 	}
 
-	stdout, stderr, code = run(t, env, "", "storage", "get", "--rid", rid, "--as", "markdown")
-	if code != 0 {
-		t.Fatalf("get: exit = %d, stderr = %q", code, stderr)
-	}
+	stdout = mustRun(t, env, "", "get", "storage", "get", "--rid", rid, "--as", "markdown")
 	if !strings.Contains(stdout, "# Stub Page") || !strings.Contains(stdout, "_RID: "+rid+" •") {
 		t.Errorf("get stdout = %q", stdout)
 	}
 
-	stdout, stderr, code = run(t, env, "", "--json", "storage", "list")
-	if code != 0 {
-		t.Fatalf("list: exit = %d, stderr = %q", code, stderr)
-	}
-	m := jsonLine(t, stdout)
-	rids, _ := m["rids"].([]any)
-	if len(rids) != 1 || rids[0] != rid {
+	m := jsonLine(t, mustRun(t, env, "", "list", "--json", "storage", "list"))
+	if rids, _ := m["rids"].([]any); len(rids) != 1 || rids[0] != rid {
 		t.Errorf("list = %v", m)
 	}
 
-	stdout, stderr, code = run(t, env, rid+"\n", "storage", "bulk-get", "-", "--as", "metadata")
-	if code != 0 {
-		t.Fatalf("bulk-get: exit = %d, stderr = %q", code, stderr)
-	}
+	stdout = mustRun(t, env, rid+"\n", "bulk-get", "storage", "bulk-get", "-", "--as", "metadata")
 	if !strings.Contains(stdout, "BYTES") || !strings.Contains(stdout, rid) || !strings.Contains(stdout, stubURL) {
 		t.Errorf("bulk-get stdout = %q", stdout)
 	}
 
-	stdout, stderr, code = run(t, env, "", "storage", "delete", rid)
-	if code != 0 {
-		t.Fatalf("delete: exit = %d, stderr = %q", code, stderr)
-	}
-	if stdout != "Deleted "+rid+"\n" {
+	if stdout = mustRun(t, env, "", "delete", "storage", "delete", rid); stdout != "Deleted "+rid+"\n" {
 		t.Errorf("delete stdout = %q", stdout)
 	}
 
-	stdout, stderr, code = run(t, env, "", "storage", "get", "--rid", rid)
+	stdout, stderr, code := run(t, env, "", "storage", "get", "--rid", rid)
 	if code != 1 {
 		t.Fatalf("get after delete: exit = %d, want 1", code)
 	}

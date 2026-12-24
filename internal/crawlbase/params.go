@@ -71,64 +71,80 @@ func (p CrawlParams) NeedsJSToken() bool {
 // snake_case keys, JSON for maps, "true"/"false" for booleans and decimal
 // for integers. url and token are excluded; ForceJS is local-only.
 func (p CrawlParams) Query() map[string]string {
-	q := map[string]string{}
-	setStr := func(k, v string) {
-		if v != "" {
-			q[k] = v
-		}
-	}
-	setBool := func(k string, v bool) {
-		if v {
-			q[k] = "true"
-		}
-	}
-	setBoolPtr := func(k string, v *bool) {
-		if v != nil {
-			q[k] = strconv.FormatBool(*v)
-		}
-	}
-	setIntPtr := func(k string, v *int) {
-		if v != nil {
-			q[k] = strconv.Itoa(*v)
-		}
-	}
-	setMap := func(k string, v map[string]string) {
-		if len(v) == 0 {
-			return
-		}
-		if b, err := json.Marshal(v); err == nil {
-			q[k] = string(b)
-		}
-	}
+	q := query{}
+	q.str("user_agent", p.UserAgent)
+	q.str("format", p.Format)
+	q.str("device", p.Device)
+	q.str("country", p.Country)
+	q.intPtr("session", p.Session)
+	q.boolPtr("session_sticky_proxy", p.SessionStickyProxy)
+	q.str("proxy_pool", p.ProxyPool)
+	q.str("correlation_id", p.CorrelationID)
+	q.boolPtr("get_cookies", p.GetCookies)
+	q.jsonMap("custom_headers", p.CustomHeaders)
+	q.intPtr("ajax_wait", p.AjaxWait)
+	q.intPtr("page_wait", p.PageWait)
+	q.flag("screenshot", p.Screenshot)
+	q.str("screenshot_selector", p.ScreenshotSelector)
+	q.str("mode", p.Mode)
+	q.intPtr("width", p.Width)
+	q.intPtr("height", p.Height)
+	q.flag("pdf", p.PDF)
+	q.flag("autoparse", p.Autoparse)
+	q.jsonMap("css_extractor", p.CSSExtractor)
+	q.str("scraper", p.Scraper)
+	q.str("webhook", p.Webhook)
+	q.boolPtr("get_headers", p.GetHeaders)
+	q.flag("store", p.Store)
+	q.str("stored_data", p.StoredData)
+	q.flag("scroll", p.Scroll)
+	q.intPtr("scroll_interval", p.ScrollInterval)
+	q.extra(p.Extra)
+	return q
+}
 
-	setStr("user_agent", p.UserAgent)
-	setStr("format", p.Format)
-	setStr("device", p.Device)
-	setStr("country", p.Country)
-	setIntPtr("session", p.Session)
-	setBoolPtr("session_sticky_proxy", p.SessionStickyProxy)
-	setStr("proxy_pool", p.ProxyPool)
-	setStr("correlation_id", p.CorrelationID)
-	setBoolPtr("get_cookies", p.GetCookies)
-	setMap("custom_headers", p.CustomHeaders)
-	setIntPtr("ajax_wait", p.AjaxWait)
-	setIntPtr("page_wait", p.PageWait)
-	setBool("screenshot", p.Screenshot)
-	setStr("screenshot_selector", p.ScreenshotSelector)
-	setStr("mode", p.Mode)
-	setIntPtr("width", p.Width)
-	setIntPtr("height", p.Height)
-	setBool("pdf", p.PDF)
-	setBool("autoparse", p.Autoparse)
-	setMap("css_extractor", p.CSSExtractor)
-	setStr("scraper", p.Scraper)
-	setStr("webhook", p.Webhook)
-	setBoolPtr("get_headers", p.GetHeaders)
-	setBool("store", p.Store)
-	setStr("stored_data", p.StoredData)
-	setBool("scroll", p.Scroll)
-	setIntPtr("scroll_interval", p.ScrollInterval)
-	for k, v := range p.Extra {
+// query accumulates Crawlbase parameters, skipping zero values.
+type query map[string]string
+
+func (q query) str(k, v string) {
+	if v != "" {
+		q[k] = v
+	}
+}
+
+// flag sets k=true for a set boolean; false is the API default and omitted.
+func (q query) flag(k string, v bool) {
+	if v {
+		q[k] = "true"
+	}
+}
+
+// boolPtr sends an explicitly set boolean, false included.
+func (q query) boolPtr(k string, v *bool) {
+	if v != nil {
+		q[k] = strconv.FormatBool(*v)
+	}
+}
+
+func (q query) intPtr(k string, v *int) {
+	if v != nil {
+		q[k] = strconv.Itoa(*v)
+	}
+}
+
+func (q query) jsonMap(k string, v map[string]string) {
+	if len(v) == 0 {
+		return
+	}
+	if b, err := json.Marshal(v); err == nil {
+		q[k] = string(b)
+	}
+}
+
+// extra adds pass-through parameters without overriding typed fields or
+// the reserved url and token keys.
+func (q query) extra(m map[string]string) {
+	for k, v := range m {
 		if k == "" || k == "url" || k == "token" {
 			continue
 		}
@@ -136,5 +152,4 @@ func (p CrawlParams) Query() map[string]string {
 			q[k] = v
 		}
 	}
-	return q
 }

@@ -48,17 +48,25 @@ type agentDef struct {
 	doc           string     // vendor documentation both paths came from
 }
 
+// Agent home directories named by more than one path in agentDefs.
+const (
+	dirClaude = ".claude"
+	dirAgents = ".agents"
+	dirGemini = ".gemini"
+	dirCursor = ".cursor"
+)
+
 // agentDefs is the single source of truth for agent detection. Every path
 // below was confirmed against the vendor documentation in doc.
 var agentDefs = []agentDef{
 	{
 		id:            "claude",
 		name:          "Claude Code",
-		dirs:          [][]string{{".claude"}},
+		dirs:          [][]string{{dirClaude}},
 		bins:          []string{"claude"},
-		projectDirs:   [][]string{{".claude"}},
-		globalSkills:  []string{".claude", "skills"},
-		projectSkills: []string{".claude", "skills"},
+		projectDirs:   [][]string{{dirClaude}},
+		globalSkills:  []string{dirClaude, "skills"},
+		projectSkills: []string{dirClaude, "skills"},
 		doc:           "https://code.claude.com/docs/en/skills",
 	},
 	{
@@ -66,31 +74,31 @@ var agentDefs = []agentDef{
 		name:        "Codex CLI",
 		dirs:        [][]string{{".codex"}},
 		bins:        []string{"codex"},
-		projectDirs: [][]string{{".agents"}},
+		projectDirs: [][]string{{dirAgents}},
 		// OpenAI documents both the user-level and the repository-level
 		// location as .agents/skills, so Codex shares the cross-agent tree.
-		globalSkills:  []string{".agents", "skills"},
-		projectSkills: []string{".agents", "skills"},
+		globalSkills:  []string{dirAgents, "skills"},
+		projectSkills: []string{dirAgents, "skills"},
 		doc:           "https://learn.chatgpt.com/docs/build-skills",
 	},
 	{
 		id:            "gemini",
 		name:          "Gemini CLI",
-		dirs:          [][]string{{".gemini"}},
+		dirs:          [][]string{{dirGemini}},
 		bins:          []string{"gemini"},
-		projectDirs:   [][]string{{".gemini"}},
-		globalSkills:  []string{".gemini", "skills"},
-		projectSkills: []string{".gemini", "skills"},
+		projectDirs:   [][]string{{dirGemini}},
+		globalSkills:  []string{dirGemini, "skills"},
+		projectSkills: []string{dirGemini, "skills"},
 		doc:           "https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/skills.md",
 	},
 	{
 		id:            "cursor",
 		name:          "Cursor",
-		dirs:          [][]string{{".cursor"}},
+		dirs:          [][]string{{dirCursor}},
 		bins:          []string{"cursor"},
-		projectDirs:   [][]string{{".cursor"}},
-		globalSkills:  []string{".cursor", "skills"},
-		projectSkills: []string{".cursor", "skills"},
+		projectDirs:   [][]string{{dirCursor}},
+		globalSkills:  []string{dirCursor, "skills"},
+		projectSkills: []string{dirCursor, "skills"},
 		doc:           "https://cursor.com/docs/skills",
 	},
 	{
@@ -126,12 +134,12 @@ var agentDefs = []agentDef{
 	{
 		id:          "agents",
 		name:        "Cross-agent (.agents)",
-		dirs:        [][]string{{".agents"}},
-		projectDirs: [][]string{{".agents"}},
+		dirs:        [][]string{{dirAgents}},
+		projectDirs: [][]string{{dirAgents}},
 		// No binary: this is the shared convention Codex, Cursor, Gemini
 		// CLI, Copilot CLI and OpenCode all read as a fallback.
-		globalSkills:  []string{".agents", "skills"},
-		projectSkills: []string{".agents", "skills"},
+		globalSkills:  []string{dirAgents, "skills"},
+		projectSkills: []string{dirAgents, "skills"},
 		doc:           "https://cursor.com/docs/skills",
 	},
 }
@@ -165,28 +173,38 @@ func agentTargets(scope skillScope, base string, lookPath func(string) (string, 
 			skills, markers = def.projectSkills, def.projectDirs
 		}
 		t := agentTarget{ID: def.id, Name: def.name, Scope: scope, Doc: def.doc, Supported: len(skills) > 0}
-		if !t.Supported {
-			out = append(out, t)
-			continue
-		}
-		t.SkillsDir = filepath.Join(append([]string{base}, skills...)...)
-		for _, seg := range markers {
-			if info, err := os.Stat(filepath.Join(append([]string{base}, seg...)...)); err == nil && info.IsDir() {
-				t.Detected = true
-				break
-			}
-		}
-		if !t.Detected && scope == scopeGlobal {
-			for _, bin := range def.bins {
-				if _, err := lookPath(bin); err == nil {
-					t.Detected = true
-					break
-				}
-			}
+		if t.Supported {
+			t.SkillsDir = joinUnder(base, skills)
+			t.Detected = anyDirExists(base, markers) || (scope == scopeGlobal && anyOnPath(def.bins, lookPath))
 		}
 		out = append(out, t)
 	}
 	return out
+}
+
+// joinUnder joins path segments below base.
+func joinUnder(base string, segs []string) string {
+	return filepath.Join(append([]string{base}, segs...)...)
+}
+
+// anyDirExists reports whether any marker names a directory under base.
+func anyDirExists(base string, markers [][]string) bool {
+	for _, seg := range markers {
+		if info, err := os.Stat(joinUnder(base, seg)); err == nil && info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+// anyOnPath reports whether lookPath finds any of bins.
+func anyOnPath(bins []string, lookPath func(string) (string, error)) bool {
+	for _, bin := range bins {
+		if _, err := lookPath(bin); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // detectAgents returns only the agents present for this scope, in table

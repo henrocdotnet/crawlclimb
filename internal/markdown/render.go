@@ -63,19 +63,19 @@ func lastIndexRune(runes []rune, target rune) int {
 	return -1
 }
 
-// Truncate cuts s to max runes (max <= 0 means unlimited) and appends
+// Truncate cuts s to limit runes (limit <= 0 means unlimited) and appends
 // "\n\n[Content truncated: showing N of M characters]", where N and M are rune
 // counts. It reports whether anything was cut.
-func Truncate(s string, max int) (string, bool) {
-	if max <= 0 {
+func Truncate(s string, limit int) (string, bool) {
+	if limit <= 0 {
 		return s, false
 	}
 	runes := []rune(s)
-	if len(runes) <= max {
+	if len(runes) <= limit {
 		return s, false
 	}
 	return fmt.Sprintf("%s\n\n[Content truncated: showing %d of %d characters]",
-		string(runes[:max]), max, len(runes)), true
+		string(runes[:limit]), limit, len(runes)), true
 }
 
 // Render builds the text-mode document

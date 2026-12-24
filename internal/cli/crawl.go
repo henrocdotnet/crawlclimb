@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"io"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
@@ -94,52 +95,55 @@ existing directory; files are named <host_path>.html.`,
 	return cmd
 }
 
+// crawlOutput is what one successful crawl prints: the (possibly
+// truncated) body and where it went.
+type crawlOutput struct {
+	body      string
+	bodyLen   int // rune count before truncation
+	truncated bool
+	store     bool
+	path      string // file the body was written to, "" for stdout
+}
+
 // crawlResult prepares the output for one successful crawl. File writes
 // happen here (worker goroutine); printing happens in Emit (caller
 // goroutine, input order).
 func (app *App) crawlResult(res *crawlbase.CrawlResult, store bool, output string, maxChars int) BatchResult {
-	bodyLen := utf8.RuneCountInString(res.Body)
-	body, truncated := markdown.Truncate(res.Body, maxChars)
-
-	path := ""
+	out := crawlOutput{bodyLen: utf8.RuneCountInString(res.Body), store: store}
+	out.body, out.truncated = markdown.Truncate(res.Body, maxChars)
 	if !store && output != "" {
-		p, err := app.WriteOutput(output, res.URL, ".html", []byte(body))
+		p, err := app.WriteOutput(output, res.URL, ".html", []byte(out.body))
 		if err != nil {
 			return BatchResult{Err: requestErrorf("write output: %v", err)}
 		}
-		path = p
+		out.path = p
 	}
+	return BatchResult{Emit: func() error { return app.emitCrawl(res, out) }}
+}
 
-	emit := func() error {
-		summary := "crawled %s original_status=%d cb_status=%d token=%s bytes=%d"
-		args := []any{res.URL, res.OriginalStatus, res.CBStatus, res.TokenType, len(res.Body)}
-		if res.ScreenshotURL != "" {
-			summary += " screenshot_url=%s"
-			args = append(args, res.ScreenshotURL)
-		}
-		app.Summaryf(summary+summaryTail(path), args...)
+// emitCrawl prints the summary line and the payload for one crawl.
+func (app *App) emitCrawl(res *crawlbase.CrawlResult, out crawlOutput) error {
+	summary := "crawled %s original_status=%d cb_status=%d token=%s bytes=%d"
+	args := []any{res.URL, res.OriginalStatus, res.CBStatus, res.TokenType, len(res.Body)}
+	if res.ScreenshotURL != "" {
+		summary += " screenshot_url=%s"
+		args = append(args, res.ScreenshotURL)
+	}
+	app.Summaryf(summary+summaryTail(out.path), args...)
 
-		if app.JSON {
-			out := *res
-			if store || path != "" {
-				out.Body = ""
-			} else {
-				out.Body = body
-			}
-			return app.WriteJSON(crawlJSON{OK: true, CrawlResult: &out, BodyLength: bodyLen, Truncated: truncated, Path: path})
+	switch {
+	case app.JSON:
+		cr := *res
+		cr.Body = ""
+		if !out.store && out.path == "" {
+			cr.Body = out.body
 		}
-		if store {
-			_, err := app.Stdout.Write([]byte(StoredMetadata(res)))
-			return err
-		}
-		if path != "" {
-			return nil
-		}
-		_, err := app.Stdout.Write([]byte(body))
-		if err == nil && body != "" && body[len(body)-1] != '\n' {
-			_, err = app.Stdout.Write([]byte("\n"))
-		}
+		return app.WriteJSON(crawlJSON{OK: true, CrawlResult: &cr, BodyLength: out.bodyLen, Truncated: out.truncated, Path: out.path})
+	case out.store:
+		_, err := io.WriteString(app.Stdout, StoredMetadata(res))
 		return err
+	case out.path != "":
+		return nil
 	}
-	return BatchResult{Emit: emit}
+	return app.writeText(out.body)
 }

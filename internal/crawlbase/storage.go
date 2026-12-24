@@ -84,7 +84,7 @@ func (c *Client) StorageGet(ctx context.Context, p StorageGetParams) (*StorageIt
 	}
 	var raw map[string]any
 	if err := json.Unmarshal(body, &raw); err != nil {
-		return nil, &APIError{Op: "storage_get", Message: "unexpected response: " + snippet(body), Status: http.StatusOK, cause: err}
+		return nil, unexpectedResponse("storage_get", body, err)
 	}
 	item := storageItemFromMap(raw)
 	return &item, nil
@@ -139,7 +139,7 @@ func (c *Client) StorageList(ctx context.Context, p StorageListParams) (*Storage
 	if len(trimmed) > 0 && trimmed[0] == '[' {
 		var arr []any
 		if err := json.Unmarshal(trimmed, &arr); err != nil {
-			return nil, &APIError{Op: "storage_list", Message: "unexpected response: " + snippet(body), Status: http.StatusOK, cause: err}
+			return nil, unexpectedResponse("storage_list", body, err)
 		}
 		out.RIDs = stringSlice(arr)
 		out.Raw = map[string]any{"rids": arr}
@@ -147,7 +147,7 @@ func (c *Client) StorageList(ctx context.Context, p StorageListParams) (*Storage
 	}
 	var raw map[string]any
 	if err := json.Unmarshal(trimmed, &raw); err != nil {
-		return nil, &APIError{Op: "storage_list", Message: "unexpected response: " + snippet(body), Status: http.StatusOK, cause: err}
+		return nil, unexpectedResponse("storage_list", body, err)
 	}
 	out.Raw = raw
 	if arr, ok := raw["rids"].([]any); ok {
@@ -172,7 +172,7 @@ func (c *Client) StorageCount(ctx context.Context, useJS bool) (int, error) {
 	}
 	var raw map[string]any
 	if err := json.Unmarshal(trimmed, &raw); err != nil {
-		return 0, &APIError{Op: "storage_count", Message: "unexpected response: " + snippet(body), Status: http.StatusOK, cause: err}
+		return 0, unexpectedResponse("storage_count", body, err)
 	}
 	for _, k := range []string{"totalCount", "total_count", "total", "count"} {
 		if v, ok := raw[k]; ok {
@@ -201,7 +201,7 @@ func (c *Client) StorageBulkGet(ctx context.Context, p StorageBulkGetParams) ([]
 	}
 	var raw []map[string]any
 	if err := json.Unmarshal(body, &raw); err != nil {
-		return nil, &APIError{Op: "storage_bulk_get", Message: "unexpected response: " + snippet(body), Status: http.StatusOK, cause: err}
+		return nil, unexpectedResponse("storage_bulk_get", body, err)
 	}
 	items := make([]StorageItem, 0, len(raw))
 	for _, m := range raw {
@@ -229,7 +229,7 @@ func (c *Client) StorageBulkDelete(ctx context.Context, rids []string, useJS boo
 	}
 	var raw []map[string]any
 	if err := json.Unmarshal(body, &raw); err != nil {
-		return nil, &APIError{Op: "storage_bulk_delete", Message: "unexpected response: " + snippet(body), Status: http.StatusOK, cause: err}
+		return nil, unexpectedResponse("storage_bulk_delete", body, err)
 	}
 	out := make([]BulkDeleteResult, 0, len(raw))
 	for _, m := range raw {
@@ -410,4 +410,9 @@ func snippet(b []byte) string {
 		return s[:200] + "…"
 	}
 	return s
+}
+
+// unexpectedResponse reports a 200 answer whose body did not parse.
+func unexpectedResponse(op string, body []byte, cause error) *APIError {
+	return &APIError{Op: op, Message: "unexpected response: " + snippet(body), Status: http.StatusOK, cause: cause}
 }

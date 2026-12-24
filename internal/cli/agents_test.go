@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -198,6 +199,23 @@ func TestAgentByIDAndSplit(t *testing.T) {
 	for i := range want {
 		if got[i] != want[i] {
 			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+}
+
+func TestAgentTargetsNilLookPathUsesPATH(t *testing.T) {
+	bin := t.TempDir()
+	name := "claude"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	for _, tg := range agentTargets(scopeGlobal, mkDir(t), nil) {
+		if want := tg.ID == "claude"; tg.Detected != want {
+			t.Errorf("%s: detected = %v, want %v", tg.ID, tg.Detected, want)
 		}
 	}
 }

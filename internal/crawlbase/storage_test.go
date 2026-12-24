@@ -243,13 +243,7 @@ func TestStorageBulkGet(t *testing.T) {
 	if items[2].Body != "" {
 		t.Errorf("item2=%+v", items[2])
 	}
-	found := false
-	for _, l := range logged {
-		if strings.Contains(l, "r2") && strings.Contains(l, "decode") {
-			found = true
-		}
-	}
-	if !found {
+	if !anyLineContains(logged, "r2", "decode") {
 		t.Errorf("decode failure not logged: %v", logged)
 	}
 	if rec.method != "POST" || rec.path != "/storage/bulk" || rec.contentType != "application/json" || rec.query["token"] != "n" {
@@ -265,6 +259,20 @@ func TestStorageBulkGet(t *testing.T) {
 	if _, present := rec.body["auto_delete"]; present {
 		t.Error("auto_delete must be omitted when false")
 	}
+}
+
+// anyLineContains reports whether one line contains every sub.
+func anyLineContains(lines []string, subs ...string) bool {
+	for _, l := range lines {
+		all := true
+		for _, sub := range subs {
+			all = all && strings.Contains(l, sub)
+		}
+		if all {
+			return true
+		}
+	}
+	return false
 }
 
 func TestStorageBulkRIDValidation(t *testing.T) {
@@ -397,5 +405,65 @@ func TestStorageTransportErrorRedactsToken(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), token) || strings.Contains(apiErr.Message, token) {
 		t.Errorf("token leaked into error text: %v", err)
+	}
+}
+
+// TestStorageMalformedResponses pins the "unexpected response: <snippet>"
+// message every storage op returns when a 200 body does not parse.
+func TestStorageMalformedResponses(t *testing.T) {
+	srv, _ := storageServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body := "{not json"
+		if r.URL.Path == "/storage/rids" && r.URL.Query().Get("limit") == "1" {
+			body = "[not json"
+		}
+		jsonResp(w, 200, body)
+	})
+	c := newTestClient(t, srv, Config{Token: "n"})
+	ctx := context.Background()
+	calls := map[string]func() error{
+		"storage_get":  func() error { _, err := c.StorageGet(ctx, StorageGetParams{RID: "r"}); return err },
+		"storage_list": func() error { _, err := c.StorageList(ctx, StorageListParams{}); return err },
+		"storage_list_array": func() error {
+			_, err := c.StorageList(ctx, StorageListParams{Limit: 1})
+			return err
+		},
+		"storage_count":       func() error { _, err := c.StorageCount(ctx, false); return err },
+		"storage_bulk_get":    func() error { _, err := c.StorageBulkGet(ctx, StorageBulkGetParams{RIDs: []string{"r"}}); return err },
+		"storage_bulk_delete": func() error { _, err := c.StorageBulkDelete(ctx, []string{"r"}, false); return err },
+	}
+	for name, call := range calls {
+		err := call()
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) {
+			t.Errorf("%s: err = %v, want *APIError", name, err)
+			continue
+		}
+		op := strings.TrimSuffix(name, "_array")
+		if apiErr.Op != op || apiErr.Status != http.StatusOK || !strings.HasPrefix(apiErr.Message, "unexpected response: ") {
+			t.Errorf("%s: %+v", name, apiErr)
+		}
+		if apiErr.Unwrap() == nil {
+			t.Errorf("%s: parse error not wrapped", name)
+		}
+	}
+}
+
+// TestStorageHTTPErrors checks that a non-2xx answer surfaces as an
+// *APIError carrying the op and status for every storage call.
+func TestStorageHTTPErrors(t *testing.T) {
+	srv, _ := storageServer(t, func(w http.ResponseWriter, r *http.Request) { jsonResp(w, 404, `{"error":"nope"}`) })
+	c := newTestClient(t, srv, Config{Token: "n"})
+	ctx := context.Background()
+	calls := map[string]func() error{
+		"storage_delete":      func() error { _, err := c.StorageDelete(ctx, "r", false); return err },
+		"storage_list":        func() error { _, err := c.StorageList(ctx, StorageListParams{}); return err },
+		"storage_bulk_get":    func() error { _, err := c.StorageBulkGet(ctx, StorageBulkGetParams{RIDs: []string{"r"}}); return err },
+		"storage_bulk_delete": func() error { _, err := c.StorageBulkDelete(ctx, []string{"r"}, false); return err },
+	}
+	for op, call := range calls {
+		var apiErr *APIError
+		if err := call(); !errors.As(err, &apiErr) || apiErr.Op != op || apiErr.Status != 404 {
+			t.Errorf("%s: err = %v", op, err)
+		}
 	}
 }

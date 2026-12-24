@@ -100,48 +100,65 @@ func (app *App) runInstall(scope skillScope, o skillOpts) error {
 	seen := map[string]bool{}
 	failures, attempted := 0, 0
 	for _, t := range targets {
-		path, err := skillTargetPath(t.SkillsDir)
-		if err != nil {
-			return err
-		}
+		path := skillTargetPath(t.SkillsDir)
 		if seen[path] {
 			continue
 		}
 		seen[path] = true
 		attempted++
-		force := o.force
-		if !force && fileExists(path) && !app.JSON && app.interactive() {
-			switch app.confirm(fmt.Sprintf("%s already exists. Overwrite? [y/N]: ", path)) {
-			case answerYes:
-				force = true
-			case answerNo:
-				app.Summaryf("skipped %s", path)
-				continue
-			case answerNoInput:
-				// stdin looked like a terminal but carries nothing
-				// (/dev/null); fall through to the non-interactive refusal.
-			}
+		force, skip := app.overwriteDecision(path, o.force)
+		if skip {
+			continue
 		}
-		if err := writeSkillDir(path, app.SkillMD, app.SkillFiles, force); err != nil {
+		ok, err := app.installOne(scope, t.ID, path, force)
+		if err != nil {
+			return err
+		}
+		if !ok {
 			failures++
-			app.Errorf("%v", err)
-			if app.JSON {
-				_ = app.WriteJSON(skillInstallJSON{OK: false, Agent: t.ID, Scope: string(scope), Path: path, Error: err.Error()})
-			}
-			continue
 		}
-		if app.JSON {
-			if err := app.WriteJSON(skillInstallJSON{OK: true, Agent: t.ID, Scope: string(scope), Path: path}); err != nil {
-				return err
-			}
-			continue
-		}
-		fmt.Fprintf(app.Stdout, "Installed skill to %s\n", path)
 	}
 	if failures > 0 {
 		return silentExit(ExitRequest, fmt.Errorf("%d of %d skill targets failed", failures, attempted))
 	}
 	return nil
+}
+
+// overwriteDecision asks before replacing an existing SKILL.md when a
+// person is at the terminal. It returns the force to write with, and skip
+// when the answer was no.
+func (app *App) overwriteDecision(path string, force bool) (bool, bool) {
+	if force || !fileExists(path) || app.JSON || !app.interactive() {
+		return force, false
+	}
+	switch app.confirm(fmt.Sprintf("%s already exists. Overwrite? [y/N]: ", path)) {
+	case answerYes:
+		return true, false
+	case answerNo:
+		app.Summaryf("skipped %s", path)
+		return false, true
+	case answerNoInput:
+		// stdin looked like a terminal but carries nothing (/dev/null);
+		// fall through to the non-interactive refusal.
+	}
+	return false, false
+}
+
+// installOne writes the skill to path and reports it. ok is false when
+// the write failed (already reported); err is a failed stdout write.
+func (app *App) installOne(scope skillScope, agent, path string, force bool) (bool, error) {
+	if err := writeSkillDir(path, app.SkillMD, app.SkillFiles, force); err != nil {
+		app.Errorf("%v", err)
+		if app.JSON {
+			_ = app.WriteJSON(skillInstallJSON{OK: false, Agent: agent, Scope: string(scope), Path: path, Error: err.Error()})
+		}
+		return false, nil
+	}
+	if app.JSON {
+		return true, app.WriteJSON(skillInstallJSON{OK: true, Agent: agent, Scope: string(scope), Path: path})
+	}
+	fmt.Fprintf(app.Stdout, "Installed skill to %s\n", path)
+	return true, nil
 }
 
 // skillInstallJSON is one --json line of an install run.
@@ -257,42 +274,44 @@ func (app *App) skillTargets(scope skillScope, o skillOpts, prompt bool) ([]agen
 		return nil, err
 	}
 	all := agentTargets(scope, base, app.lookPath())
-
 	if ids := splitAgentIDs(o.agents); len(ids) > 0 {
-		out := make([]agentTarget, 0, len(ids))
-		for _, id := range ids {
-			t, ok := findAgent(all, id)
-			if !ok {
-				return nil, usageErrorf("unknown agent %q: valid ids are %s", id, agentIDs())
-			}
-			if !t.Supported {
-				return nil, usageErrorf("agent %q documents no %s skills directory: install it with `crawlclimb install global --agent %s`", id, scope, id)
-			}
-			out = append(out, t)
-		}
-		return out, nil
+		return namedTargets(all, ids, scope)
 	}
-
 	detected := detectAgents(scope, base, app.lookPath())
 	switch {
-	case o.all:
-		if len(detected) == 0 {
-			return nil, app.noAgentsError(scope, base)
-		}
+	case len(detected) == 0 && o.all:
+		return nil, app.noAgentsError(scope, base)
+	case len(detected) == 0:
+		return app.undetectedTargets(scope, base, all, prompt)
+	case len(detected) == 1 || o.all || !prompt:
 		return detected, nil
-	case len(detected) == 1:
-		return detected, nil
-	case len(detected) > 1:
-		if !prompt {
-			return detected, nil
-		}
-		if app.JSON || !app.interactive() {
-			return nil, usageErrorf("several agents detected (%s): pass --agent <id> or --all", joinAgentIDs(detected))
-		}
-		return app.pickAgents(detected)
+	case app.JSON || !app.interactive():
+		return nil, usageErrorf("several agents detected (%s): pass --agent <id> or --all", joinAgentIDs(detected))
 	}
+	return app.pickAgents(detected)
+}
 
-	// Nothing detected.
+// namedTargets resolves --agent ids, rejecting unknown ones and agents
+// with no skills directory in this scope.
+func namedTargets(all []agentTarget, ids []string, scope skillScope) ([]agentTarget, error) {
+	out := make([]agentTarget, 0, len(ids))
+	for _, id := range ids {
+		t, ok := findAgent(all, id)
+		if !ok {
+			return nil, usageErrorf("unknown agent %q: valid ids are %s", id, agentIDs())
+		}
+		if !t.Supported {
+			return nil, usageErrorf("agent %q documents no %s skills directory: install it with `crawlclimb install global --agent %s`", id, scope, id)
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+// undetectedTargets handles a scope where no agent was found: path and
+// list fall back to Claude Code; install offers a picker inside a
+// repository and otherwise refuses.
+func (app *App) undetectedTargets(scope skillScope, base string, all []agentTarget, prompt bool) ([]agentTarget, error) {
 	if !prompt {
 		if t, ok := findAgent(all, "claude"); ok {
 			return []agentTarget{t}, nil
@@ -368,14 +387,14 @@ func joinAgentIDs(targets []agentTarget) string {
 	return strings.Join(ids, ", ")
 }
 
-// skillTargetPath resolves <dir>/crawlclimb/SKILL.md to an absolute path.
-func skillTargetPath(dir string) (string, error) {
+// skillTargetPath resolves <dir>/crawlclimb/SKILL.md to an absolute path,
+// keeping the relative one if the working directory cannot be read.
+func skillTargetPath(dir string) string {
 	target := filepath.Join(dir, skillDirName, skillFileName)
-	abs, err := filepath.Abs(target)
-	if err != nil {
-		return target, nil //nolint:nilerr // a relative path is still usable
+	if abs, err := filepath.Abs(target); err == nil {
+		return abs
 	}
-	return abs, nil
+	return target
 }
 
 // scopeArg reads the optional scope positional, defaulting to global.

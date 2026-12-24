@@ -164,3 +164,39 @@ func TestRunURLsExitCodes(t *testing.T) {
 		t.Errorf("config error should win: %v", err)
 	}
 }
+
+func TestRunBatchClampsConcurrency(t *testing.T) {
+	peakOf := func(concurrency, n int) int32 {
+		h := newHarness(t)
+		var running, peak int32
+		work := func(_ context.Context, _ string) BatchResult {
+			cur := atomic.AddInt32(&running, 1)
+			for {
+				p := atomic.LoadInt32(&peak)
+				if cur <= p || atomic.CompareAndSwapInt32(&peak, p, cur) {
+					break
+				}
+			}
+			time.Sleep(20 * time.Millisecond)
+			atomic.AddInt32(&running, -1)
+			return BatchResult{}
+		}
+		subjects := make([]string, n)
+		for i := range subjects {
+			subjects[i] = fmt.Sprint(i)
+		}
+		if f := h.app.RunBatch(context.Background(), subjects, concurrency, work); f != 0 {
+			t.Fatalf("concurrency %d: failures=%d", concurrency, f)
+		}
+		return peak
+	}
+	if p := peakOf(0, 4); p != 1 {
+		t.Errorf("concurrency 0: peak=%d, want 1", p)
+	}
+	if p := peakOf(-3, 4); p != 1 {
+		t.Errorf("concurrency -3: peak=%d, want 1", p)
+	}
+	if p := peakOf(MaxConcurrency*5, MaxConcurrency+10); p > MaxConcurrency {
+		t.Errorf("concurrency above max: peak=%d, want <= %d", p, MaxConcurrency)
+	}
+}

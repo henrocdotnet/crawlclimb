@@ -717,3 +717,66 @@ func TestInstallPickerThenOverwritePromptSharesStdin(t *testing.T) {
 		t.Errorf("file = %q, want overwritten", data)
 	}
 }
+
+func TestInstallAllNothingDetected(t *testing.T) {
+	h := newSkillHarness(t, mkHome(t), "")
+	if code := h.run("install", "global", "--all"); code != ExitRequest {
+		t.Fatalf("exit = %d, want %d", code, ExitRequest)
+	}
+	if !strings.Contains(h.stderr.String(), "no chat agent detected") {
+		t.Errorf("stderr = %q", h.stderr.String())
+	}
+}
+
+func TestInstallOverwritePromptEOFRefuses(t *testing.T) {
+	// A terminal-looking stdin that yields nothing must not count as "no"
+	// (skip, exit 0): it falls through to the non-interactive refusal.
+	dir := t.TempDir()
+	target := skillPathIn(dir)
+	writeExisting(t, target)
+	h := newSkillHarness(t, mkHome(t), "")
+	h.app.IsTerminal = func() bool { return true }
+	if code := h.run("install", "global", "--dir", dir); code != ExitRequest {
+		t.Fatalf("exit = %d, want %d", code, ExitRequest)
+	}
+	if !strings.Contains(h.stderr.String(), "Overwrite?") || !strings.Contains(h.stderr.String(), "--force") {
+		t.Errorf("stderr = %q", h.stderr.String())
+	}
+	if strings.Contains(h.stderr.String(), "skipped") {
+		t.Errorf("EOF must not be treated as an explicit no: %q", h.stderr.String())
+	}
+	if data, _ := os.ReadFile(target); string(data) != "old\n" {
+		t.Errorf("file was overwritten: %q", data)
+	}
+}
+
+func TestInstallJSONWriteError(t *testing.T) {
+	h := newSkillHarness(t, mkHome(t), "")
+	h.app.Stdout = errWriter{}
+	if code := h.run("--json", "install", "global", "--dir", t.TempDir()); code == ExitOK {
+		t.Fatalf("a failed stdout write must not exit 0")
+	}
+	if !strings.Contains(h.stderr.String(), errBrokenPipe.Error()) {
+		t.Errorf("stderr = %q", h.stderr.String())
+	}
+}
+
+func TestSkillPathNothingDetectedWithoutClaudeEntry(t *testing.T) {
+	// path falls back to Claude Code when nothing is detected; with no such
+	// entry in the table it must fail rather than guess.
+	orig := agentDefs
+	agentDefs = nil
+	for _, d := range orig {
+		if d.id != "claude" {
+			agentDefs = append(agentDefs, d)
+		}
+	}
+	t.Cleanup(func() { agentDefs = orig })
+	h := newSkillHarness(t, mkHome(t), "")
+	if code := h.run("skill", "path", "global"); code != ExitRequest {
+		t.Fatalf("exit = %d, want %d (stderr %q)", code, ExitRequest, h.stderr.String())
+	}
+	if !strings.Contains(h.stderr.String(), "no chat agent detected") {
+		t.Errorf("stderr = %q", h.stderr.String())
+	}
+}

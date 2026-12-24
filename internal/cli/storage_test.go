@@ -742,3 +742,91 @@ func TestStorageHelpHasExamples(t *testing.T) {
 		}
 	}
 }
+
+// ---- client and API failures ----
+
+// storageFailureCase is one failing storage invocation and its expected
+// exit code and stderr fragment.
+type storageFailureCase struct {
+	name   string
+	args   []string
+	setup  func(h *storageHarness)
+	code   int
+	stderr string
+}
+
+func TestStorageListAndBulkDeleteFailures(t *testing.T) {
+	apiErr := &crawlbase.APIError{Op: "x", Message: "upstream down", Status: 503}
+	tooMany := append([]string{"storage", "bulk-delete"}, strings.Fields(strings.Repeat("r ", 101))...)
+	for _, tc := range []storageFailureCase{
+		{"list api", []string{"storage", "list"}, func(h *storageHarness) { h.fake.listErr = apiErr }, ExitRequest, "storage_list failed (status 503): upstream down"},
+		{"list token", []string{"storage", "list"}, noTokenFactory, ExitConfig, "token"},
+		{"bulk-delete api", []string{"storage", "bulk-delete", "a"}, func(h *storageHarness) { h.fake.bulkDelErr = apiErr }, ExitRequest, "storage_bulk_delete failed (status 503): upstream down"},
+		{"bulk-delete token", []string{"storage", "bulk-delete", "a"}, noTokenFactory, ExitConfig, "token"},
+		{"bulk-delete rids", tooMany, func(*storageHarness) {}, ExitUsage, "crawlclimb: error:"},
+	} {
+		checkStorageFailure(t, tc, false)
+		checkStorageFailure(t, tc, true)
+	}
+}
+
+// checkStorageFailure runs tc in text or --json mode: the exit code and
+// stderr must match, text mode must leave stdout empty, and a --json
+// request failure must emit one ok:false envelope.
+func checkStorageFailure(t *testing.T, tc storageFailureCase, jsonMode bool) {
+	t.Helper()
+	h := newStorageHarness(t, "")
+	tc.setup(h)
+	args := tc.args
+	if jsonMode {
+		args = append([]string{"--json"}, args...)
+	}
+	if code := h.run(args...); code != tc.code {
+		t.Errorf("%s json=%v: exit = %d, want %d (stderr %q)", tc.name, jsonMode, code, tc.code, h.stderr.String())
+	}
+	if !strings.Contains(h.stderr.String(), tc.stderr) {
+		t.Errorf("%s json=%v: stderr = %q", tc.name, jsonMode, h.stderr.String())
+	}
+	switch {
+	case !jsonMode && h.stdout.Len() != 0:
+		t.Errorf("%s: stdout = %q", tc.name, h.stdout.String())
+	case jsonMode && tc.code == ExitRequest:
+		if m := decodeLines(t, h.stdout.String()); len(m) != 1 || m[0]["ok"] != false {
+			t.Errorf("%s: envelope = %q", tc.name, h.stdout.String())
+		}
+	}
+}
+
+func noTokenFactory(h *storageHarness) {
+	h.app.ClientFactory = func(*App) (Crawler, error) { return nil, crawlbase.ErrNoToken }
+}
+
+func TestStorageBulkDeleteJSONWriteError(t *testing.T) {
+	h := newStorageHarness(t, "")
+	h.fake.bulkDel = []crawlbase.BulkDeleteResult{{RID: "a", Status: true}}
+	h.app.Stdout = errWriter{}
+	if code := h.run("--json", "storage", "bulk-delete", "a"); code == ExitOK {
+		t.Fatalf("a failed stdout write must not exit 0")
+	}
+	if !strings.Contains(h.stderr.String(), errBrokenPipe.Error()) {
+		t.Errorf("stderr = %q", h.stderr.String())
+	}
+}
+
+func TestStorageTextWriteErrors(t *testing.T) {
+	for name, args := range map[string][]string{
+		"list":        {"storage", "list"},
+		"bulk-delete": {"storage", "bulk-delete", "a"},
+	} {
+		h := newStorageHarness(t, "")
+		h.fake.list = &crawlbase.StorageListResult{RIDs: []string{"a"}}
+		h.fake.bulkDel = []crawlbase.BulkDeleteResult{{RID: "a", Status: true}}
+		h.app.Stdout = errWriter{}
+		if code := h.run(args...); code == ExitOK {
+			t.Errorf("%s: a failed stdout write must not exit 0", name)
+		}
+		if !strings.Contains(h.stderr.String(), errBrokenPipe.Error()) {
+			t.Errorf("%s: stderr = %q", name, h.stderr.String())
+		}
+	}
+}

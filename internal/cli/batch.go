@@ -23,85 +23,91 @@ func (app *App) RunBatch(ctx context.Context, subjects []string, concurrency int
 	if n == 0 {
 		return 0
 	}
-	if concurrency < 1 {
-		concurrency = 1
-	}
-	if concurrency > MaxConcurrency {
-		concurrency = MaxConcurrency
-	}
-	if concurrency > n {
-		concurrency = n
-	}
-	multi := n > 1
+	results := dispatch(ctx, subjects, min(max(concurrency, 1), MaxConcurrency, n), work)
+	return app.emitInOrder(results, n, n > 1)
+}
 
-	type indexed struct {
-		i   int
-		res BatchResult
-	}
-	results := make(chan indexed, n)
+// indexedResult tags a result with its subject's input position.
+type indexedResult struct {
+	i   int
+	res BatchResult
+}
+
+// dispatch runs work over subjects on workers goroutines. The returned
+// channel yields exactly len(subjects) results, in completion order, and
+// is closed after the last one.
+func dispatch(ctx context.Context, subjects []string, workers int, work func(ctx context.Context, subject string) BatchResult) <-chan indexedResult {
+	results := make(chan indexedResult, len(subjects))
 	jobs := make(chan int)
 
 	var wg sync.WaitGroup
-	for w := 0; w < concurrency; w++ {
+	for range workers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for i := range jobs {
 				res := work(ctx, subjects[i])
 				res.Subject = subjects[i]
-				results <- indexed{i: i, res: res}
+				results <- indexedResult{i: i, res: res}
 			}
 		}()
 	}
-	go func() {
-		for i := 0; i < n; i++ {
-			select {
-			case jobs <- i:
-			case <-ctx.Done():
-				// Drain remaining indices as cancelled results so the
-				// emitter still sees exactly n entries.
-				for ; i < n; i++ {
-					results <- indexed{i: i, res: BatchResult{Subject: subjects[i], Err: ctx.Err()}}
-				}
-				close(jobs)
-				return
-			}
-		}
-		close(jobs)
-	}()
+	go feedJobs(ctx, subjects, jobs, results)
 	go func() {
 		wg.Wait()
 		close(results)
 	}()
+	return results
+}
 
-	pending := make(map[int]BatchResult, n)
-	next := 0
-	failures := 0
-	emit := func(res BatchResult) {
-		if res.Err != nil {
-			failures++
-			app.ReportFailure(res.Subject, res.Err, multi)
+// feedJobs hands out subject indices until done or cancelled, then closes
+// jobs. On cancellation the remaining indices become cancelled results so
+// the emitter still sees one entry per subject.
+func feedJobs(ctx context.Context, subjects []string, jobs chan<- int, results chan<- indexedResult) {
+	defer close(jobs)
+	for i := range subjects {
+		select {
+		case jobs <- i:
+		case <-ctx.Done():
+			for ; i < len(subjects); i++ {
+				results <- indexedResult{i: i, res: BatchResult{Subject: subjects[i], Err: ctx.Err()}}
+			}
 			return
 		}
-		app.SectionHeader(res.Subject, multi)
-		if res.Emit != nil {
-			if err := res.Emit(); err != nil {
-				failures++
-				app.ReportFailure(res.Subject, err, false)
-			}
-		}
 	}
+}
+
+// emitInOrder buffers out-of-order results and emits each input-order
+// prefix as soon as it is complete. It returns the failure count.
+func (app *App) emitInOrder(results <-chan indexedResult, n int, multi bool) int {
+	pending := make(map[int]BatchResult, n)
+	next, failures := 0, 0
 	for r := range results {
 		pending[r.i] = r.res
-		for {
-			res, ok := pending[next]
-			if !ok {
-				break
-			}
+		for res, ok := pending[next]; ok; res, ok = pending[next] {
 			delete(pending, next)
 			next++
-			emit(res)
+			if !app.emitResult(res, multi) {
+				failures++
+			}
 		}
 	}
 	return failures
+}
+
+// emitResult renders one result and reports whether it succeeded.
+func (app *App) emitResult(res BatchResult, multi bool) bool {
+	if res.Err != nil {
+		app.ReportFailure(res.Subject, res.Err, multi)
+		return false
+	}
+	app.SectionHeader(res.Subject, multi)
+	if res.Emit == nil {
+		return true
+	}
+	if err := res.Emit(); err != nil {
+		app.ReportFailure(res.Subject, err, false)
+		return false
+	}
+	return true
 }

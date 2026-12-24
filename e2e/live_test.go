@@ -107,43 +107,22 @@ func TestLiveScreenshot(t *testing.T) {
 		t.Skip("CRAWLBASE_JS_TOKEN not set; skipping live screenshot")
 	}
 
-	stdout, stderr, code := run(t, env, "", "--json", "screenshot", "--url-only", "https://example.com")
-	if code != 0 {
-		t.Fatalf("screenshot: exit = %d, stderr = %q", code, stderr)
-	}
-	m := jsonLine(t, stdout)
+	m := jsonLine(t, mustRun(t, env, "", "screenshot", "--json", "screenshot", "--url-only", "https://example.com"))
 	shotURL, _ := m["screenshot_url"].(string)
 	if shotURL == "" {
 		t.Fatalf("no screenshot_url in %v", m)
 	}
 	// Crawlbase stamps the normal token into this header; the client must
 	// re-point it at the token that crawled, or the fetch 404s forever.
-	if u, err := url.Parse(shotURL); err != nil {
+	u, err := url.Parse(shotURL)
+	if err != nil {
 		t.Fatalf("parse screenshot_url: %v", err)
-	} else if tok := u.Query().Get("token"); tok != "" && tok != js {
+	}
+	if tok := u.Query().Get("token"); tok != "" && tok != js {
 		t.Errorf("screenshot_url carries the wrong token")
 	}
 
-	var body []byte
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		data, status, err := fetch(shotURL)
-		if err != nil {
-			t.Fatalf("fetch screenshot: %v", err)
-		}
-		if status == http.StatusOK {
-			body = data
-			break
-		}
-		if status != http.StatusNotFound {
-			t.Fatalf("fetch screenshot: HTTP %d", status)
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("screenshot still HTTP 404 after 30s")
-		}
-		time.Sleep(2 * time.Second)
-	}
-
+	body := waitForImage(t, shotURL, 30*time.Second)
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(body))
 	if err != nil {
 		t.Fatalf("decode: %v", err)
@@ -152,6 +131,27 @@ func TestLiveScreenshot(t *testing.T) {
 		t.Errorf("%s image is %dx%d", format, cfg.Width, cfg.Height)
 	}
 	t.Logf("screenshot: %s %dx%d, %d bytes", format, cfg.Width, cfg.Height, len(body))
+}
+
+// waitForImage polls shotURL until it answers 200, tolerating the 404s
+// Crawlbase serves while the screenshot is still being stored.
+func waitForImage(t *testing.T, shotURL string, timeout time.Duration) []byte {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		data, status, err := fetch(shotURL)
+		switch {
+		case err != nil:
+			t.Fatalf("fetch screenshot: %v", err)
+		case status == http.StatusOK:
+			return data
+		case status != http.StatusNotFound:
+			t.Fatalf("fetch screenshot: HTTP %d", status)
+		case time.Now().After(deadline):
+			t.Fatalf("screenshot still HTTP 404 after %s", timeout)
+		}
+		time.Sleep(2 * time.Second)
+	}
 }
 
 // fetch GETs raw bytes and the status code.

@@ -354,3 +354,53 @@ func TestScreenshotRIDLine(t *testing.T) {
 		t.Errorf("RID line printed without a RID: %q", h.stdout.String())
 	}
 }
+
+func TestScreenshotUndecodableImage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		rw.Header().Set("Content-Type", "image/png")
+		_, _ = rw.Write([]byte("definitely not a png"))
+	}))
+	t.Cleanup(srv.Close)
+	h := screenshotHarness(t, srv.URL+"/shot.png")
+	h.app.Stdin = strings.NewReader("")
+	dir := t.TempDir()
+	if code := h.run("screenshot", "-o", dir, "https://example.com"); code != ExitRequest {
+		t.Fatalf("exit %d, want %d", code, ExitRequest)
+	}
+	if !strings.Contains(h.stderr.String(), "the image could not be decoded") {
+		t.Errorf("stderr = %q", h.stderr.String())
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Errorf("nothing should be written, got %v", entries)
+	}
+}
+
+func TestScreenshotWriteError(t *testing.T) {
+	srv := imageServer(t, 8, 8)
+	for name, output := range map[string]string{
+		"file":      blockedPath(t, "shot.png"),
+		"generated": "",
+	} {
+		h := screenshotHarness(t, srv.URL+"/shot.png")
+		if output == "" {
+			// A generated name lands in the working directory; make that
+			// directory read-only so the exclusive create fails.
+			dir := t.TempDir()
+			t.Chdir(dir)
+			if err := os.Chmod(dir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		}
+		args := []string{"screenshot", "https://example.com"}
+		if output != "" {
+			args = append(args, "-o", output)
+		}
+		if code := h.run(args...); code != ExitRequest {
+			t.Errorf("%s: exit %d, want %d", name, code, ExitRequest)
+		}
+		if !strings.Contains(h.stderr.String(), "write screenshot:") {
+			t.Errorf("%s: stderr = %q", name, h.stderr.String())
+		}
+	}
+}

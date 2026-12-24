@@ -277,44 +277,55 @@ Examples:
 			if err != nil {
 				return app.storageFail("storage_bulk_delete", "", "", err)
 			}
-			deleted := 0
-			notFound := []string{}
-			failed := []string{}
-			for _, r := range results {
-				switch {
-				case r.Status:
-					deleted++
-				case strings.EqualFold(strings.TrimSpace(r.Result), "not found"):
-					notFound = append(notFound, r.RID)
-				default:
-					failed = append(failed, r.RID)
-				}
-			}
-			total := len(results)
-			if app.JSON {
-				if err := app.WriteJSON(storageBulkDeleteJSON{
-					OK: len(failed) == 0, Total: total, Deleted: deleted,
-					NotFound: notFound, Failed: failed,
-				}); err != nil {
-					return err
-				}
-			} else {
-				fmt.Fprintf(app.Stdout, "Deleted %d/%d.\n", deleted, total)
-				if len(notFound) > 0 {
-					fmt.Fprintf(app.Stdout, "Not Found (%d): %s\n", len(notFound), strings.Join(notFound, ", "))
-				}
-				if len(failed) > 0 {
-					fmt.Fprintf(app.Stdout, "Failed (%d): %s\n", len(failed), strings.Join(failed, ", "))
-				}
-			}
-			if len(failed) > 0 {
-				return requestErrorf("storage_bulk_delete: %d of %d deletions failed", len(failed), total)
-			}
-			return nil
+			return app.writeBulkDelete(tallyBulkDelete(results))
 		},
 	}
 	cmd.Flags().BoolVar(&useJS, "js", false, "delete from the JavaScript token's storage bucket")
 	return cmd
+}
+
+// tallyBulkDelete sorts per-RID outcomes into deleted, not found (which
+// does not fail the run) and failed.
+func tallyBulkDelete(results []crawlbase.BulkDeleteResult) storageBulkDeleteJSON {
+	out := storageBulkDeleteJSON{Total: len(results), NotFound: []string{}, Failed: []string{}}
+	for _, r := range results {
+		switch {
+		case r.Status:
+			out.Deleted++
+		case strings.EqualFold(strings.TrimSpace(r.Result), "not found"):
+			out.NotFound = append(out.NotFound, r.RID)
+		default:
+			out.Failed = append(out.Failed, r.RID)
+		}
+	}
+	out.OK = len(out.Failed) == 0
+	return out
+}
+
+// writeBulkDelete prints the tally and fails the run when any deletion
+// really failed.
+func (app *App) writeBulkDelete(t storageBulkDeleteJSON) error {
+	if app.JSON {
+		if err := app.WriteJSON(t); err != nil {
+			return err
+		}
+	} else {
+		var b strings.Builder
+		fmt.Fprintf(&b, "Deleted %d/%d.\n", t.Deleted, t.Total)
+		if len(t.NotFound) > 0 {
+			fmt.Fprintf(&b, "Not Found (%d): %s\n", len(t.NotFound), strings.Join(t.NotFound, ", "))
+		}
+		if len(t.Failed) > 0 {
+			fmt.Fprintf(&b, "Failed (%d): %s\n", len(t.Failed), strings.Join(t.Failed, ", "))
+		}
+		if _, err := io.WriteString(app.Stdout, b.String()); err != nil {
+			return err
+		}
+	}
+	if !t.OK {
+		return requestErrorf("storage_bulk_delete: %d of %d deletions failed", len(t.Failed), t.Total)
+	}
+	return nil
 }
 
 // ---- rid sourcing ----
